@@ -1,3 +1,12 @@
+export const SPEECH_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  channelCount: 1,
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
+
+export const SPEECH_AUDIO_BITRATE = 24000;
+
 export function pickSupportedAudioMimeType(): string {
   if (typeof window === 'undefined' || typeof MediaRecorder === 'undefined') {
     return 'audio/webm';
@@ -48,7 +57,7 @@ export async function recordShortClip(
     throw new DOMException('Recording cancelled.', 'AbortError');
   }
 
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: SPEECH_AUDIO_CONSTRAINTS });
   const mimeType = pickSupportedAudioMimeType();
   const chunks: BlobPart[] = [];
 
@@ -58,7 +67,7 @@ export async function recordShortClip(
     }
 
     const recorder = mimeType
-      ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: 32000 })
+      ? new MediaRecorder(stream, { mimeType, audioBitsPerSecond: SPEECH_AUDIO_BITRATE })
       : new MediaRecorder(stream);
 
     await new Promise<void>((resolve, reject) => {

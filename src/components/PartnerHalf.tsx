@@ -129,6 +129,16 @@ export default function PartnerHalf({
           <div
             className={`flex shrink-0 items-center gap-1.5 text-sm font-semibold ${styles.accentText}`}
           >
+            {isEvaluating && (
+              <span
+                role="status"
+                aria-live="polite"
+                className="mr-1 inline-flex items-center gap-1.5 text-xs font-medium text-white/75"
+              >
+                <span className="h-1.5 w-1.5 rounded-full bg-current animate-pulse" aria-hidden="true" />
+                <span className="hidden sm:inline">Checking…</span>
+              </span>
+            )}
             <ZoneIcon zone={snapshot.zone} className="h-4 w-4 shrink-0" />
             <span className="whitespace-nowrap">{meta.label}</span>
             <span aria-hidden="true" className="text-white/35">
@@ -165,7 +175,7 @@ export default function PartnerHalf({
               compact ? 'text-2xl sm:text-3xl' : 'text-2xl sm:text-4xl'
             }`}
           >
-            {isEvaluating ? 'Listening to this moment…' : snapshot.headline}
+            {snapshot.headline}
           </h2>
 
           <p className="max-w-xl text-sm leading-relaxed text-white/85 sm:text-base">

@@ -8,7 +8,7 @@
     "build": "vite build",
     "start": "NODE_ENV=production node server.ts",
     "preview": "vite preview",
-    "test": "tsx --test src/lib/gottman.test.ts",
+    "test": "tsx --test src/lib/gottman.test.ts src/lib/card-deck.test.ts src/lib/decisions.test.ts",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit"
   },

@@ -81,13 +81,6 @@ export default function App() {
     setView('session');
   };
 
-  const handleStartWithCard = (card: ConversationCard) => {
-    setSelectedCard(card);
-    setTopic(buildCardTopicLabel(card));
-    setLatestSummary(null);
-    setView('session');
-  };
-
   const handleEndSession = (summary: SessionSummary) => {
     setLatestSummary(summary);
     updateHistory((prev) => [summary, ...prev].slice(0, 50));

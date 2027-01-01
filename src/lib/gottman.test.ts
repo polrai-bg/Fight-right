@@ -4,9 +4,14 @@ import {
   buildEvaluationTurn,
   computeListenerZone,
   computeSpeakerZone,
+  deriveListenerCue,
+  deriveSpeakerCue,
   formatDuration,
   isSessionSummary,
+  resolveActiveHorseman,
   resolveEffectiveSpeaker,
+  SPEAKER_CUE_COPY,
+  LISTENER_CUE_COPY,
   summarizeSession,
   type RawDecisionsOutput,
 } from './gottman.ts';
@@ -200,4 +205,232 @@ test('isSessionSummary validates persisted session shape', () => {
   assert.equal(isSessionSummary(valid), true);
   assert.equal(isSessionSummary(null), false);
   assert.equal(isSessionSummary({ id: 'broken' }), false);
+});
+
+test('resolveActiveHorseman and computeSpeakerZone catch split contempt probability', () => {
+  const raw = baseRaw({
+    speakerHorseman: 'criticism',
+    speakerHorsemanConfidence: 0.46,
+    speakerHorsemanProbabilities: {
+      criticism: 0.46,
+      contempt: 0.44,
+      defensiveness: 0,
+      stonewalling: 0,
+      none: 0.1,
+    },
+  });
+  assert.equal(resolveActiveHorseman(raw), 'contempt');
+  assert.equal(computeSpeakerZone(raw), 'red');
+});
+
+test('resolveActiveHorseman and computeSpeakerZone catch split non-contempt horsemen', () => {
+  const raw = baseRaw({
+    speakerHealth: 3.1,
+    speakerGentleStartup: 0.7,
+    speakerHorseman: 'none',
+    speakerHorsemanConfidence: 0.35,
+    speakerHorsemanProbabilities: {
+      criticism: 0.35,
+      defensiveness: 0.3,
+      contempt: 0,
+      stonewalling: 0,
+      none: 0.35,
+    },
+    speakerRepairAttempt: 0.1,
+  });
+  assert.equal(resolveActiveHorseman(raw), 'criticism');
+  assert.equal(computeSpeakerZone(raw), 'yellow');
+});
+
+test('resolveEffectiveSpeaker enforces probability margin to prevent speaker flapping', () => {
+  const closeWithSamples = baseRaw({
+    attributedSpeaker: 'partner_b',
+    attributedSpeakerConfidence: 0.51,
+    attributedSpeakerProbabilities: {
+      partner_a: 0.49,
+      partner_b: 0.51,
+      both_overlapping: 0,
+      unclear: 0,
+    },
+  });
+  assert.equal(resolveEffectiveSpeaker(closeWithSamples, 'partner_a', true), 'partner_a');
+
+  const clearWithSamples = baseRaw({
+    attributedSpeaker: 'partner_b',
+    attributedSpeakerConfidence: 0.62,
+    attributedSpeakerProbabilities: {
+      partner_a: 0.35,
+      partner_b: 0.62,
+      both_overlapping: 0.02,
+      unclear: 0.01,
+    },
+  });
+  assert.equal(resolveEffectiveSpeaker(clearWithSamples, 'partner_a', true), 'partner_b');
+
+  const closeWithoutSamples = baseRaw({
+    attributedSpeaker: 'partner_b',
+    attributedSpeakerConfidence: 0.76,
+    attributedSpeakerProbabilities: {
+      partner_a: 0.45,
+      partner_b: 0.55,
+      both_overlapping: 0,
+      unclear: 0,
+    },
+  });
+  assert.equal(resolveEffectiveSpeaker(closeWithoutSamples, 'partner_a', false), 'partner_a');
+});
+
+test('deriveSpeakerCue and deriveListenerCue synthesize consistent cues across scenarios', () => {
+  const calmRaw = baseRaw({ listenerHealth: 3.5 });
+  assert.equal(
+    deriveSpeakerCue({ speakerZone: 'green', activeHorseman: 'none', raw: calmRaw, suggestBreak: false }),
+    'affirm_keep_going'
+  );
+  assert.equal(
+    deriveListenerCue({
+      listenerZone: 'green',
+      speakerZone: 'green',
+      activeHorseman: 'none',
+      raw: calmRaw,
+      repairDetected: false,
+      dreamDetected: false,
+      suggestBreak: false,
+    }),
+    'affirm_attuned'
+  );
+
+  // Repair + dream cues
+  assert.equal(
+    deriveListenerCue({
+      listenerZone: 'green',
+      speakerZone: 'green',
+      activeHorseman: 'none',
+      raw: calmRaw,
+      repairDetected: true,
+      dreamDetected: true,
+      suggestBreak: false,
+    }),
+    'accept_repair'
+  );
+  assert.equal(
+    deriveListenerCue({
+      listenerZone: 'green',
+      speakerZone: 'green',
+      activeHorseman: 'none',
+      raw: calmRaw,
+      repairDetected: false,
+      dreamDetected: true,
+      suggestBreak: false,
+    }),
+    'ask_dream_underneath'
+  );
+
+  // Contempt / criticism / defensiveness / stonewalling / off-topic / flooding
+  assert.equal(
+    deriveSpeakerCue({ speakerZone: 'red', activeHorseman: 'contempt', raw: calmRaw, suggestBreak: false }),
+    'drop_sarcasm_reset'
+  );
+  assert.equal(
+    deriveSpeakerCue({ speakerZone: 'yellow', activeHorseman: 'criticism', raw: calmRaw, suggestBreak: false }),
+    'use_i_statement'
+  );
+  assert.equal(
+    deriveSpeakerCue({ speakerZone: 'yellow', activeHorseman: 'defensiveness', raw: calmRaw, suggestBreak: false }),
+    'take_responsibility'
+  );
+  assert.equal(
+    deriveSpeakerCue({ speakerZone: 'yellow', activeHorseman: 'stonewalling', raw: calmRaw, suggestBreak: false }),
+    'take_20_min_break'
+  );
+  assert.equal(
+    deriveSpeakerCue({
+      speakerZone: 'yellow',
+      activeHorseman: 'none',
+      raw: baseRaw({ speakerOnTopic: 0.3 }),
+      suggestBreak: false,
+    }),
+    'stick_to_one_topic'
+  );
+  assert.equal(
+    deriveSpeakerCue({ speakerZone: 'red', activeHorseman: 'none', raw: baseRaw({ floodingRisk: 2.3 }), suggestBreak: true }),
+    'take_20_min_break'
+  );
+
+  // Paraphrase & buildEvaluationTurn uses derived cues even when raw cues are omitted
+  const turn = buildEvaluationTurn({
+    id: 't-derived',
+    timestamp: 123,
+    source: 'text',
+    fallbackSpeakerId: 'partner_a',
+    hasVoiceSamples: false,
+    raw: baseRaw({
+      speakerCue: undefined,
+      listenerCue: undefined,
+      speakerHorseman: 'criticism',
+      speakerHorsemanConfidence: 0.85,
+      speakerGentleStartup: 0.3,
+      listenerHealth: 2.9,
+      speakerOnTopic: 0.8,
+    }),
+  });
+  assert.equal(turn.partnerSnapshots.partner_a.headline, SPEAKER_CUE_COPY.use_i_statement.headline);
+  assert.equal(turn.partnerSnapshots.partner_b.headline, LISTENER_CUE_COPY.drop_defenses.headline);
+
+  const paraphraseCue = deriveListenerCue({
+    listenerZone: 'green',
+    speakerZone: 'green',
+    activeHorseman: 'none',
+    raw: baseRaw({ listenerHealth: 2.8, speakerOnTopic: 0.8 }),
+    repairDetected: false,
+    dreamDetected: false,
+    suggestBreak: false,
+  });
+  assert.equal(paraphraseCue, 'paraphrase_back');
+});
+
+test('computeSpeakerZone, computeListenerZone, and combineOverallZone honor tail probabilities', () => {
+  assert.equal(
+    computeSpeakerZone(baseRaw({ floodingRisk: 1.9, floodingRiskProbabilities: { '3': 0.48 } })),
+    'red'
+  );
+  assert.equal(
+    computeListenerZone(baseRaw({ floodingRisk: 1.9, floodingRiskProbabilities: { '3': 0.52 } })),
+    'red'
+  );
+
+  const redZoneTurn = buildEvaluationTurn({
+    id: 't-red-prob',
+    timestamp: 1,
+    source: 'text',
+    fallbackSpeakerId: 'partner_a',
+    hasVoiceSamples: false,
+    raw: baseRaw({
+      conversationZone: 'yellow_caution',
+      conversationZoneConfidence: 0.4,
+      conversationZoneProbabilities: {
+        green_steady: 0.05,
+        yellow_caution: 0.38,
+        red_pause: 0.57,
+      },
+    }),
+  });
+  assert.equal(redZoneTurn.overallZone, 'red');
+
+  const yellowZoneTurn = buildEvaluationTurn({
+    id: 't-yellow-prob',
+    timestamp: 2,
+    source: 'text',
+    fallbackSpeakerId: 'partner_a',
+    hasVoiceSamples: false,
+    raw: baseRaw({
+      conversationZone: 'green_steady',
+      conversationZoneConfidence: 0.34,
+      conversationZoneProbabilities: {
+        green_steady: 0.3,
+        yellow_caution: 0.35,
+        red_pause: 0.35,
+      },
+    }),
+  });
+  assert.equal(yellowZoneTurn.overallZone, 'yellow');
 });

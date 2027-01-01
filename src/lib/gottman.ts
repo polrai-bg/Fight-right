@@ -46,6 +46,9 @@ export interface PartnerProfile {
 export interface RawDecisionsOutput {
   attributedSpeaker: 'partner_a' | 'partner_b' | 'both_overlapping' | 'unclear';
   attributedSpeakerConfidence: number;
+  attributedSpeakerProbabilities?: Partial<
+    Record<'partner_a' | 'partner_b' | 'both_overlapping' | 'unclear', number>
+  >;
   isInterrupting: number;
 
   speakerHealth: number;
@@ -54,19 +57,24 @@ export interface RawDecisionsOutput {
   speakerRespectful: number;
   speakerHorseman: Horseman;
   speakerHorsemanConfidence: number;
+  speakerHorsemanProbabilities?: Partial<Record<Horseman, number>>;
   speakerRepairAttempt: number;
-  speakerCue: SpeakerCueKey;
+  speakerCue?: SpeakerCueKey;
 
   listenerHealth: number;
   listenerValidating: number;
   listenerEngaged: number;
   listenerNonDefensive: number;
-  listenerCue: ListenerCueKey;
+  listenerCue?: ListenerCueKey;
 
   floodingRisk: number;
+  floodingRiskProbabilities?: Partial<Record<'0' | '1' | '2' | '3', number>>;
   mentionsCoreDream: number;
   conversationZone: 'green_steady' | 'yellow_caution' | 'red_pause';
   conversationZoneConfidence: number;
+  conversationZoneProbabilities?: Partial<
+    Record<'green_steady' | 'yellow_caution' | 'red_pause', number>
+  >;
 }
 
 export interface SignalCheck {
@@ -125,26 +133,26 @@ export interface SessionSummary {
 }
 
 export const SPEAKER_HEALTH_CRITERIA = [
-  'Hostile, contemptuous, mocking, insulting, or full character attack.',
-  'Harsh start-up: blaming with "you always/never", sarcasm, or escalating frustration.',
-  'Mixed: raises a real issue, but slips into mild blame, defensiveness, or rambling off topic.',
-  'Mostly constructive: stays respectful and on one topic, with slight emotional tension.',
-  'Gottman ideal: gentle "I" statement, names own feeling, stays on one issue, states a positive need.',
+  '0: Contempt, mockery, insults, hostility, or character attack.',
+  '1: Harsh start-up: blame ("you always/never"), sarcasm, or escalating frustration.',
+  '2: Mixed: valid issue, but slips into mild blame, defensiveness, or off-topic piling.',
+  '3: Constructive: respectful and single-topic with mild emotional tension.',
+  '4: Ideal: gentle "I" statement, names feeling, single issue, doable positive need.',
 ];
 
 export const LISTENER_HEALTH_CRITERIA = [
-  'Dismissive, mocking, cutting off, refusing to listen, or stonewalling completely.',
-  'Defensive or reactive: interrupts to argue, makes excuses, or shifts blame back.',
-  'Passive or guarded: stays quiet without acknowledging feelings or jumping quickly to fix.',
-  'Attentive and calm: lets the speaker finish with basic openness and respect.',
-  'Gottman ATTUNE ideal: non-defensive, reflects back what was heard, validates feelings, stays warm.',
+  '0: Dismissive, mocking, cutting off, refusing to engage, or stonewalling.',
+  '1: Defensive/reactive: interrupts to argue, makes excuses, or counter-blames.',
+  '2: Guarded/passive: quiet without acknowledgment, or jumps straight to fixing.',
+  '3: Attentive/calm: lets the speaker finish with basic openness and respect.',
+  '4: ATTUNE ideal: non-defensive, paraphrases back, validates feelings warmly.',
 ];
 
 export const FLOODING_RISK_CRITERIA = [
-  'Calm baseline: steady pace, open language, low emotional heat.',
-  'Mild tension: frustration creeping in, voice or phrasing tightening.',
-  'High escalation: blaming, interrupting, defensive spiral, rising adrenaline.',
-  'Severely flooded: contempt, shutdown, shouting, or fight-or-flight overwhelmed state; needs a 20-minute break.',
+  '0: Calm baseline: steady pace, open language, low emotional heat.',
+  '1: Mild tension: slight frustration or tightening in tone/phrasing.',
+  '2: High escalation: blame, interruption, defensiveness, or rising adrenaline.',
+  '3: Flooded: contempt, shutdown, shouting, or fight-or-flight overwhelm; needs 20-min break.',
 ];
 
 export const HORSEMAN_ANTIDOTES: Record<Exclude<Horseman, 'none'>, { label: string; antidote: string; tip: string }> = {
@@ -274,19 +282,64 @@ export function probabilityToZone(prob: number, greenThreshold = 0.65, yellowThr
   return 'red';
 }
 
+const NON_NONE_HORSEMEN: readonly Exclude<Horseman, 'none'>[] = [
+  'criticism',
+  'contempt',
+  'defensiveness',
+  'stonewalling',
+];
+
+export function resolveActiveHorseman(raw: RawDecisionsOutput): Horseman {
+  const probs = raw.speakerHorsemanProbabilities;
+  if (probs) {
+    if ((probs.contempt ?? 0) >= 0.38) {
+      return 'contempt';
+    }
+    const anyHorsemanProb = 1 - clamp01(probs.none ?? 1);
+    if (anyHorsemanProb >= 0.52) {
+      let best: Exclude<Horseman, 'none'> = 'criticism';
+      let bestProb = -1;
+      for (const h of NON_NONE_HORSEMEN) {
+        const p = probs[h] ?? 0;
+        if (p > bestProb) {
+          bestProb = p;
+          best = h;
+        }
+      }
+      if (bestProb > 0) {
+        return best;
+      }
+    }
+    return 'none';
+  }
+  return raw.speakerHorseman !== 'none' && raw.speakerHorsemanConfidence >= 0.5
+    ? raw.speakerHorseman
+    : 'none';
+}
+
 export function computeSpeakerZone(raw: RawDecisionsOutput): HealthZone {
-  if (raw.speakerHorseman === 'contempt' && raw.speakerHorsemanConfidence >= 0.55) {
+  const probs = raw.speakerHorsemanProbabilities;
+  const activeHorseman = resolveActiveHorseman(raw);
+  const contemptTriggered = probs
+    ? (probs.contempt ?? 0) >= 0.38
+    : raw.speakerHorseman === 'contempt' && raw.speakerHorsemanConfidence >= 0.55;
+
+  if (contemptTriggered) {
     return 'red';
   }
-  if (raw.floodingRisk >= 2.25) {
+  if (raw.floodingRisk >= 2.25 || (raw.floodingRiskProbabilities?.['3'] ?? 0) >= 0.45) {
     return 'red';
   }
   if (raw.speakerHealth < 1.35 || raw.speakerRespectful < 0.35) {
     return 'red';
   }
+
+  const horsemanYellowConfidence = probs
+    ? 1 - clamp01(probs.none ?? 1) >= 0.55
+    : raw.speakerHorsemanConfidence >= 0.55;
   if (
-    raw.speakerHorseman !== 'none' &&
-    raw.speakerHorsemanConfidence >= 0.55 &&
+    activeHorseman !== 'none' &&
+    horsemanYellowConfidence &&
     raw.speakerRepairAttempt < REPAIR_THRESHOLD
   ) {
     return 'yellow';
@@ -304,7 +357,7 @@ export function computeSpeakerZone(raw: RawDecisionsOutput): HealthZone {
 }
 
 export function computeListenerZone(raw: RawDecisionsOutput): HealthZone {
-  if (raw.floodingRisk >= 2.4) {
+  if (raw.floodingRisk >= 2.4 || (raw.floodingRiskProbabilities?.['3'] ?? 0) >= 0.5) {
     return 'red';
   }
   if (raw.listenerHealth < 1.35 || raw.listenerEngaged < 0.3) {
@@ -334,12 +387,18 @@ export function combineOverallZone(
     return 'red';
   }
   if (
-    raw.conversationZone === 'red_pause' &&
-    raw.conversationZoneConfidence >= 0.6
+    (raw.conversationZoneProbabilities?.red_pause ?? 0) >= 0.55 ||
+    (raw.conversationZone === 'red_pause' && raw.conversationZoneConfidence >= 0.6)
   ) {
     return 'red';
   }
-  if (speakerZone === 'yellow' || listenerZone === 'yellow' || raw.conversationZone === 'yellow_caution') {
+  if (
+    speakerZone === 'yellow' ||
+    listenerZone === 'yellow' ||
+    raw.conversationZone === 'yellow_caution' ||
+    (raw.conversationZoneProbabilities !== undefined &&
+      1 - clamp01(raw.conversationZoneProbabilities.green_steady ?? 1) >= 0.65)
+  ) {
     return 'yellow';
   }
   return 'green';
@@ -350,14 +409,108 @@ export function resolveEffectiveSpeaker(
   fallbackSpeakerId: PartnerId,
   hasVoiceSamples: boolean
 ): PartnerId {
-  const minConfidence = hasVoiceSamples ? 0.58 : 0.78;
-  if (
-    (raw.attributedSpeaker === 'partner_a' || raw.attributedSpeaker === 'partner_b') &&
-    raw.attributedSpeakerConfidence >= minConfidence
-  ) {
-    return raw.attributedSpeaker;
+  if (raw.attributedSpeaker === 'partner_a' || raw.attributedSpeaker === 'partner_b') {
+    const probs = raw.attributedSpeakerProbabilities;
+    if (probs) {
+      const pA = probs.partner_a ?? 0;
+      const pB = probs.partner_b ?? 0;
+      const margin = Math.abs(pA - pB);
+      const minConfidence = hasVoiceSamples ? 0.56 : 0.76;
+      const minMargin = hasVoiceSamples ? 0.18 : 0.35;
+      if (raw.attributedSpeakerConfidence >= minConfidence && margin >= minMargin) {
+        return raw.attributedSpeaker;
+      }
+      return fallbackSpeakerId;
+    }
+
+    const minConfidence = hasVoiceSamples ? 0.58 : 0.78;
+    if (raw.attributedSpeakerConfidence >= minConfidence) {
+      return raw.attributedSpeaker;
+    }
   }
   return fallbackSpeakerId;
+}
+
+export function deriveSpeakerCue(params: {
+  speakerZone: HealthZone;
+  activeHorseman: Horseman;
+  raw: RawDecisionsOutput;
+  suggestBreak: boolean;
+}): SpeakerCueKey {
+  const { speakerZone, activeHorseman, raw, suggestBreak } = params;
+  if (suggestBreak || raw.floodingRisk >= 2.1) {
+    return 'take_20_min_break';
+  }
+  if (activeHorseman === 'contempt' || raw.speakerRespectful < 0.42) {
+    return 'drop_sarcasm_reset';
+  }
+  if (activeHorseman === 'stonewalling') {
+    return 'take_20_min_break';
+  }
+  if (activeHorseman === 'criticism' || raw.speakerGentleStartup < 0.52) {
+    return 'use_i_statement';
+  }
+  if (activeHorseman === 'defensiveness') {
+    return 'take_responsibility';
+  }
+  if (raw.speakerOnTopic < 0.5) {
+    return 'stick_to_one_topic';
+  }
+  if (speakerZone === 'red' || (speakerZone === 'yellow' && raw.floodingRisk >= 1.35)) {
+    return 'offer_repair';
+  }
+  if (speakerZone === 'yellow') {
+    return 'state_positive_need';
+  }
+  return 'affirm_keep_going';
+}
+
+export function deriveListenerCue(params: {
+  listenerZone: HealthZone;
+  speakerZone: HealthZone;
+  activeHorseman: Horseman;
+  raw: RawDecisionsOutput;
+  repairDetected: boolean;
+  dreamDetected: boolean;
+  suggestBreak: boolean;
+}): ListenerCueKey {
+  const {
+    listenerZone,
+    speakerZone,
+    activeHorseman,
+    raw,
+    repairDetected,
+    dreamDetected,
+    suggestBreak,
+  } = params;
+  if (suggestBreak || raw.floodingRisk >= 2.1) {
+    return 'take_20_min_break';
+  }
+  if (repairDetected) {
+    return 'accept_repair';
+  }
+  if (raw.listenerEngaged < 0.5 || activeHorseman === 'stonewalling') {
+    return 'stay_present';
+  }
+  if (
+    raw.listenerNonDefensive < 0.55 ||
+    raw.isInterrupting >= 0.5 ||
+    speakerZone === 'red' ||
+    activeHorseman === 'criticism' ||
+    activeHorseman === 'contempt'
+  ) {
+    return 'drop_defenses';
+  }
+  if (dreamDetected) {
+    return 'ask_dream_underneath';
+  }
+  if (raw.listenerValidating < 0.6) {
+    return 'validate_feelings';
+  }
+  if (listenerZone === 'green' && raw.listenerHealth < 3.1 && raw.speakerOnTopic >= 0.6) {
+    return 'paraphrase_back';
+  }
+  return 'affirm_attuned';
 }
 
 export function buildEvaluationTurn(params: {
@@ -380,16 +533,28 @@ export function buildEvaluationTurn(params: {
   const overallZone = combineOverallZone(speakerZone, listenerZone, raw);
   const suggestBreak = raw.floodingRisk >= 2.1 || (speakerZone === 'red' && listenerZone === 'red');
 
-  const speakerCopy = SPEAKER_CUE_COPY[raw.speakerCue] ?? SPEAKER_CUE_COPY.affirm_keep_going;
-  const listenerCopy = LISTENER_CUE_COPY[raw.listenerCue] ?? LISTENER_CUE_COPY.affirm_attuned;
-
-  const activeHorseman =
-    raw.speakerHorseman !== 'none' && raw.speakerHorsemanConfidence >= 0.5
-      ? raw.speakerHorseman
-      : 'none';
-
+  const activeHorseman = resolveActiveHorseman(raw);
   const repairDetected = raw.speakerRepairAttempt >= REPAIR_THRESHOLD;
   const dreamDetected = raw.mentionsCoreDream >= DREAM_THRESHOLD;
+
+  const speakerCueKey = deriveSpeakerCue({
+    speakerZone,
+    activeHorseman,
+    raw,
+    suggestBreak,
+  });
+  const listenerCueKey = deriveListenerCue({
+    listenerZone,
+    speakerZone,
+    activeHorseman,
+    raw,
+    repairDetected,
+    dreamDetected,
+    suggestBreak,
+  });
+
+  const speakerCopy = SPEAKER_CUE_COPY[speakerCueKey];
+  const listenerCopy = LISTENER_CUE_COPY[listenerCueKey];
 
   const speakerSnapshot: PartnerSnapshot = {
     zone: speakerZone,

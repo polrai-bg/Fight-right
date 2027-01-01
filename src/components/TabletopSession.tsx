@@ -10,7 +10,12 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { blobToBase64, pickSupportedAudioMimeType } from '../lib/audio';
+import {
+  blobToBase64,
+  pickSupportedAudioMimeType,
+  SPEECH_AUDIO_BITRATE,
+  SPEECH_AUDIO_CONSTRAINTS,
+} from '../lib/audio';
 import {
   buildCardTopicLabel,
   type ConversationCard,
@@ -41,8 +46,11 @@ interface TabletopSessionProps {
   onEndSession: (summary: SessionSummary) => void;
 }
 
-const CHUNK_DURATION_MS = 5500;
-const MIN_VOICE_RMS = 0.014;
+const MIN_SPEECH_CHUNK_MS = 1800;
+const MAX_CHUNK_MS = 6000;
+const SILENCE_HANGOVER_MS = 750;
+const IDLE_RECYCLE_MS = 4500;
+const MIN_ACTIVE_SPEECH_MS = 180;
 const METER_UPDATE_INTERVAL_MS = 80;
 const BREAK_SECONDS = 20 * 60;
 
@@ -91,13 +99,19 @@ export default function TabletopSession({
   const analyserRef = useRef<AnalyserNode | null>(null);
   const meterFrameRef = useRef<number | null>(null);
   const lastMeterUpdateRef = useRef(0);
-  const peakRmsRef = useRef(0);
-  const loopTimerRef = useRef<number | null>(null);
+  const chunkStartedAtRef = useRef(0);
+  const speechDetectedRef = useRef(false);
+  const speechDurationMsRef = useRef(0);
+  const lastSpeechAtRef = useRef(0);
+  const lastTickAtRef = useRef(0);
+  const noiseFloorRef = useRef(0.01);
   const activeSpeakerRef = useRef<PartnerId>(activeSpeakerId);
   const turnsRef = useRef<EvaluationTurn[]>(turns);
   const evalSeqRef = useRef(0);
   const inFlightCountRef = useRef(0);
   const abortControllersRef = useRef<Set<AbortController>>(new Set());
+  const voiceProfileIdRef = useRef<string | null>(null);
+  const voiceProfilePromiseRef = useRef<Promise<string | null> | null>(null);
 
   useEffect(() => {
     activeSpeakerRef.current = activeSpeakerId;
@@ -151,10 +165,6 @@ export default function TabletopSession({
     micActiveRef.current = false;
     setMicActive(false);
     setMicLevel(0);
-    if (loopTimerRef.current !== null) {
-      window.clearTimeout(loopTimerRef.current);
-      loopTimerRef.current = null;
-    }
     if (recorderRef.current) {
       const rec = recorderRef.current;
       recorderRef.current = null;
@@ -192,6 +202,45 @@ export default function TabletopSession({
   const partnerBName = partnerB.name;
   const partnerAVoiceSample = partnerA.voiceSample ?? null;
   const partnerBVoiceSample = partnerB.voiceSample ?? null;
+  const activeCardPrompt = activeCard?.prompt;
+
+  useEffect(() => {
+    voiceProfileIdRef.current = null;
+    voiceProfilePromiseRef.current = null;
+  }, [partnerAVoiceSample, partnerBVoiceSample]);
+
+  const ensureVoiceProfile = useCallback(async (): Promise<string | null> => {
+    if (!partnerAVoiceSample || !partnerBVoiceSample) return null;
+    if (voiceProfileIdRef.current) return voiceProfileIdRef.current;
+    if (voiceProfilePromiseRef.current) return voiceProfilePromiseRef.current;
+
+    const promise = (async () => {
+      try {
+        const res = await fetch('/api/voice-profile', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            partner_a: partnerAVoiceSample,
+            partner_b: partnerBVoiceSample,
+          }),
+        });
+        if (!res.ok) return null;
+        const json = (await res.json()) as { voiceProfileId?: string };
+        if (typeof json.voiceProfileId === 'string' && json.voiceProfileId) {
+          voiceProfileIdRef.current = json.voiceProfileId;
+          return json.voiceProfileId;
+        }
+        return null;
+      } catch {
+        return null;
+      } finally {
+        voiceProfilePromiseRef.current = null;
+      }
+    })();
+
+    voiceProfilePromiseRef.current = promise;
+    return promise;
+  }, [partnerAVoiceSample, partnerBVoiceSample]);
 
   const evaluatePayload = useCallback(
     async (payload: {
@@ -206,47 +255,111 @@ export default function TabletopSession({
       setIsEvaluating(true);
       setApiError(null);
 
+      const hasAudio = Boolean(payload.audio?.data);
+      const hasBothSamples = Boolean(partnerAVoiceSample && partnerBVoiceSample);
+
       try {
         const recentContext = turnsRef.current.slice(-4).map((t) => ({
           speakerName: t.activeSpeakerId === 'partner_a' ? partnerAName : partnerBName,
           role: 'speaker' as const,
           zone: t.overallZone,
           headline: t.partnerSnapshots[t.activeSpeakerId].headline,
+          horseman: t.speakerHorseman,
+          repairDetected: t.speakerRepairAttempt,
           excerpt: t.excerpt,
         }));
 
-        const res = await fetch('/api/evaluate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            partnerAName,
-            partnerBName,
-            fallbackSpeakerId: payload.fallbackSpeakerId,
-            topic: activeTopic,
-            text: payload.text,
-            audio: payload.audio,
-            voiceSamples: {
-              partner_a: partnerAVoiceSample,
-              partner_b: partnerBVoiceSample,
-            },
-            recentContext,
-          }),
-        });
+        const sendEvaluate = async (
+          allowExpiredRetry: boolean
+        ): Promise<{
+          turn: EvaluationTurn | null;
+          skippedReason?: string;
+        }> => {
+          let voiceProfileId: string | undefined;
+          let voiceSamples:
+            | {
+                partner_a: typeof partnerAVoiceSample;
+                partner_b: typeof partnerBVoiceSample;
+              }
+            | undefined;
 
-        const rawText = await res.text();
-        let json: { turn?: EvaluationTurn; error?: string } | null = null;
-        try {
-          json = rawText ? (JSON.parse(rawText) as { turn?: EvaluationTurn; error?: string }) : null;
-        } catch {
-          json = null;
+          if (hasAudio && hasBothSamples) {
+            const cachedId = await ensureVoiceProfile();
+            if (cachedId) {
+              voiceProfileId = cachedId;
+            } else {
+              voiceSamples = {
+                partner_a: partnerAVoiceSample,
+                partner_b: partnerBVoiceSample,
+              };
+            }
+          }
+
+          const res = await fetch('/api/evaluate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              partnerAName,
+              partnerBName,
+              fallbackSpeakerId: payload.fallbackSpeakerId,
+              topic: activeTopic,
+              activeCardPrompt,
+              text: payload.text,
+              audio: payload.audio,
+              ...(voiceProfileId ? { voiceProfileId } : {}),
+              ...(voiceSamples ? { voiceSamples } : {}),
+              recentContext,
+            }),
+          });
+
+          interface EvaluateResponsePayload {
+            turn?: EvaluationTurn | null;
+            skippedReason?: string;
+            error?: string;
+            code?: string;
+          }
+
+          const rawText = await res.text();
+          let json: EvaluateResponsePayload | null = null;
+          try {
+            json = rawText ? (JSON.parse(rawText) as EvaluateResponsePayload) : null;
+          } catch {
+            json = null;
+          }
+
+          if (
+            res.status === 410 &&
+            json?.code === 'VOICE_PROFILE_EXPIRED' &&
+            allowExpiredRetry &&
+            hasAudio &&
+            hasBothSamples
+          ) {
+            voiceProfileIdRef.current = null;
+            return sendEvaluate(false);
+          }
+
+          if (!res.ok) {
+            throw new Error(json?.error || `Evaluation failed (${res.status}).`);
+          }
+
+          if (json?.turn === null) {
+            return { turn: null, skippedReason: json.skippedReason };
+          }
+
+          if (!json?.turn) {
+            throw new Error(json?.error || 'Evaluation response was empty.');
+          }
+
+          return { turn: json.turn };
+        };
+
+        const outcome = await sendEvaluate(true);
+        if (!outcome.turn) {
+          return;
         }
 
-        if (!res.ok || !json?.turn) {
-          throw new Error(json?.error || `Evaluation failed (${res.status}).`);
-        }
-
-        const turn = json.turn;
+        const turn = outcome.turn;
         setTurns((prev) => [...prev, turn]);
 
         if (requestSeq === evalSeqRef.current) {
@@ -281,7 +394,15 @@ export default function TabletopSession({
         }
       }
     },
-    [partnerAName, partnerBName, partnerAVoiceSample, partnerBVoiceSample, activeTopic]
+    [
+      partnerAName,
+      partnerBName,
+      partnerAVoiceSample,
+      partnerBVoiceSample,
+      activeTopic,
+      activeCardPrompt,
+      ensureVoiceProfile,
+    ]
   );
 
   const recordNextChunk = useCallback(() => {
@@ -289,12 +410,16 @@ export default function TabletopSession({
     const stream = streamRef.current;
     const preferredMime = pickSupportedAudioMimeType();
     const chunks: BlobPart[] = [];
-    peakRmsRef.current = 0;
+
+    chunkStartedAtRef.current = performance.now();
+    speechDetectedRef.current = false;
+    speechDurationMsRef.current = 0;
+    lastSpeechAtRef.current = 0;
 
     let recorder: MediaRecorder;
     try {
       recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: 32000 })
+        ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: SPEECH_AUDIO_BITRATE })
         : new MediaRecorder(stream);
     } catch {
       setApiError('Unable to record audio in this browser.');
@@ -310,7 +435,9 @@ export default function TabletopSession({
       }
     };
 
-    recorder.onstop = async () => {
+    recorder.onstop = () => {
+      const hadValidSpeech = speechDetectedRef.current;
+      const recordedChunks = chunks.slice();
       if (recorderRef.current === recorder) {
         recorderRef.current = null;
       }
@@ -318,37 +445,30 @@ export default function TabletopSession({
         return;
       }
 
-      if (chunks.length > 0 && peakRmsRef.current >= MIN_VOICE_RMS) {
-        try {
-          const finalMime = (preferredMime || 'audio/webm').split(';')[0];
-          const blob = new Blob(chunks, { type: finalMime });
-          if (blob.size > 1200) {
-            const data = await blobToBase64(blob);
-            if (micActiveRef.current) {
-              void evaluatePayload({
-                fallbackSpeakerId: activeSpeakerRef.current,
-                audio: { data, mimeType: finalMime },
-              });
-            }
-          }
-        } catch {
-          setApiError('Could not encode audio segment.');
-        }
-      }
+      // Immediately resume recording with 0ms gap so no words are lost between phrases
+      recordNextChunk();
 
-      if (micActiveRef.current) {
-        loopTimerRef.current = window.setTimeout(() => {
-          recordNextChunk();
-        }, 250);
+      if (hadValidSpeech && recordedChunks.length > 0) {
+        const finalMime = (preferredMime || 'audio/webm').split(';')[0];
+        const blob = new Blob(recordedChunks, { type: finalMime });
+        if (blob.size > 1000) {
+          void blobToBase64(blob)
+            .then((data) => {
+              if (micActiveRef.current) {
+                void evaluatePayload({
+                  fallbackSpeakerId: activeSpeakerRef.current,
+                  audio: { data, mimeType: finalMime },
+                });
+              }
+            })
+            .catch(() => {
+              setApiError('Could not encode audio segment.');
+            });
+        }
       }
     };
 
     recorder.start();
-    loopTimerRef.current = window.setTimeout(() => {
-      if (recorder.state === 'recording') {
-        recorder.stop();
-      }
-    }, CHUNK_DURATION_MS);
   }, [evaluatePayload, stopMic]);
 
   const startMic = useCallback(async () => {
@@ -358,7 +478,7 @@ export default function TabletopSession({
     }
     setApiError(null);
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: SPEECH_AUDIO_CONSTRAINTS });
       streamRef.current = stream;
 
       const audioCtx = new AudioContext();
@@ -369,10 +489,20 @@ export default function TabletopSession({
       source.connect(analyser);
       analyserRef.current = analyser;
 
+      if (partnerAVoiceSample && partnerBVoiceSample) {
+        void ensureVoiceProfile();
+      }
+
       const dataArr = new Uint8Array(analyser.fftSize);
       lastMeterUpdateRef.current = 0;
+      lastTickAtRef.current = performance.now();
+      noiseFloorRef.current = 0.01;
+
       const tickMeter = (now: number) => {
         if (!micActiveRef.current || !analyserRef.current) return;
+        const deltaMs = Math.min(250, Math.max(0, now - lastTickAtRef.current));
+        lastTickAtRef.current = now;
+
         analyserRef.current.getByteTimeDomainData(dataArr);
         let sumSq = 0;
         for (let i = 0; i < dataArr.length; i += 1) {
@@ -380,9 +510,34 @@ export default function TabletopSession({
           sumSq += norm * norm;
         }
         const rms = Math.sqrt(sumSq / dataArr.length);
-        if (rms > peakRmsRef.current) {
-          peakRmsRef.current = rms;
+        const speechThreshold = Math.max(0.015, noiseFloorRef.current * 2.2);
+
+        if (rms >= speechThreshold) {
+          speechDurationMsRef.current += deltaMs;
+          lastSpeechAtRef.current = now;
+          if (speechDurationMsRef.current >= MIN_ACTIVE_SPEECH_MS) {
+            speechDetectedRef.current = true;
+          }
+        } else {
+          const nextFloor = noiseFloorRef.current * 0.97 + rms * 0.03;
+          noiseFloorRef.current = Math.max(0.008, Math.min(0.032, nextFloor));
         }
+
+        const rec = recorderRef.current;
+        if (rec && rec.state === 'recording') {
+          const elapsed = now - chunkStartedAtRef.current;
+          const phraseFinished =
+            speechDetectedRef.current &&
+            elapsed >= MIN_SPEECH_CHUNK_MS &&
+            now - lastSpeechAtRef.current >= SILENCE_HANGOVER_MS;
+          const hitMaxDuration = elapsed >= MAX_CHUNK_MS;
+          const idleRecycle = !speechDetectedRef.current && elapsed >= IDLE_RECYCLE_MS;
+
+          if (phraseFinished || hitMaxDuration || idleRecycle) {
+            rec.stop();
+          }
+        }
+
         if (now - lastMeterUpdateRef.current >= METER_UPDATE_INTERVAL_MS) {
           lastMeterUpdateRef.current = now;
           setMicLevel(Math.min(1, rms * 5));
@@ -392,13 +547,13 @@ export default function TabletopSession({
 
       micActiveRef.current = true;
       setMicActive(true);
-      meterFrameRef.current = window.requestAnimationFrame(tickMeter);
       recordNextChunk();
+      meterFrameRef.current = window.requestAnimationFrame(tickMeter);
     } catch {
       setApiError('Microphone permission was denied. You can still use Check Text turns.');
       stopMic();
     }
-  }, [recordNextChunk, stopMic]);
+  }, [ensureVoiceProfile, partnerAVoiceSample, partnerBVoiceSample, recordNextChunk, stopMic]);
 
   const handleToggleMic = () => {
     if (micActive) {
