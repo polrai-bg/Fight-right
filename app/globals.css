@@ -1,0 +1,75 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-serif: var(--font-fraunces), Georgia, serif;
+  --font-sans: var(--font-dm-sans), system-ui, -apple-system, sans-serif;
+  --font-mono: var(--font-ibm-plex-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+:root {
+  --canvas: #f4f5f2;
+  --surface: #ffffff;
+  --surface-muted: #ebede8;
+  --ink: #171b18;
+  --ink-muted: #535c55;
+  --hairline: rgba(23, 27, 24, 0.1);
+
+  --steady-bg: #154533;
+  --steady-surface: #1b543f;
+  --steady-accent: #7fd4ab;
+  --steady-border: rgba(127, 212, 171, 0.28);
+
+  --caution-bg: #6b4209;
+  --caution-surface: #7c4d0d;
+  --caution-accent: #ffd082;
+  --caution-border: rgba(255, 208, 130, 0.42);
+
+  --pause-bg: #691b18;
+  --pause-surface: #7b211d;
+  --pause-accent: #ffb0a8;
+  --pause-border: rgba(255, 176, 168, 0.55);
+}
+
+html,
+body {
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  overflow-x: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+
+@keyframes alertFlash {
+  0%, 100% {
+    box-shadow: inset 0 0 0 3px rgba(255, 176, 168, 0.22);
+    background-color: #691b18;
+  }
+  50% {
+    box-shadow: inset 0 0 0 7px rgba(255, 176, 168, 0.72);
+    background-color: #82221e;
+  }
+}
+
+@keyframes cautionBreath {
+  0%, 100% {
+    box-shadow: inset 0 0 0 2px rgba(255, 208, 130, 0.18);
+  }
+  50% {
+    box-shadow: inset 0 0 0 5px rgba(255, 208, 130, 0.5);
+  }
+}
+
+.zone-red-flash {
+  animation: alertFlash 1.7s ease-in-out infinite;
+}
+
+.zone-yellow-breath {
+  animation: cautionBreath 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .zone-red-flash,
+  .zone-yellow-breath {
+    animation: none;
+  }
+}

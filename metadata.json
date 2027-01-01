@@ -1,0 +1,6 @@
+{
+  "name": "Attune — Fight Right Couples Guide",
+  "description": "A tabletop couples conversation companion grounded in Gottman Institute principles and Fight Right. Uses the Gemini Decisions API to monitor speaker and listener health in real time with a flipped face-to-face split screen.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
