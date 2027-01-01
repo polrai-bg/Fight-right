@@ -3,6 +3,7 @@ import {
   ArrowLeftRight,
   FlipVertical2,
   HeartHandshake,
+  Layers,
   MessageSquareText,
   Mic,
   MicOff,
@@ -10,6 +11,10 @@ import {
   X,
 } from 'lucide-react';
 import { blobToBase64, pickSupportedAudioMimeType } from '../lib/audio';
+import {
+  buildCardTopicLabel,
+  type ConversationCard,
+} from '../lib/card-deck';
 import { PRACTICE_SCENARIOS, REPAIR_PHRASES } from '../lib/fight-right-guide';
 import {
   createInitialSnapshot,
@@ -23,12 +28,14 @@ import {
   type SessionSummary,
 } from '../lib/gottman';
 import BreakOverlay from './BreakOverlay';
+import CardDeckExperience from './CardDeckExperience';
 import PartnerHalf from './PartnerHalf';
 
 interface TabletopSessionProps {
   partnerA: PartnerProfile;
   partnerB: PartnerProfile;
   topic: string;
+  initialCard?: ConversationCard | null;
   orientation: OrientationMode;
   onChangeOrientation: (next: OrientationMode) => void;
   onEndSession: (summary: SessionSummary) => void;
@@ -43,12 +50,15 @@ export default function TabletopSession({
   partnerA,
   partnerB,
   topic,
+  initialCard = null,
   orientation,
   onChangeOrientation,
   onEndSession,
 }: TabletopSessionProps) {
   const [startedAt] = useState<number>(() => Date.now());
   const [elapsedSec, setElapsedSec] = useState(0);
+  const [activeTopic, setActiveTopic] = useState<string>(topic);
+  const [activeCard, setActiveCard] = useState<ConversationCard | null>(initialCard);
   const [activeSpeakerId, setActiveSpeakerId] = useState<PartnerId>(
     partnerA.role === 'speaker' ? 'partner_a' : 'partner_b'
   );
@@ -62,7 +72,7 @@ export default function TabletopSession({
   const [apiError, setApiError] = useState<string | null>(null);
   const [micActive, setMicActive] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
-  const [drawerOpen, setDrawerOpen] = useState<'none' | 'text' | 'repair'>('none');
+  const [drawerOpen, setDrawerOpen] = useState<'none' | 'text' | 'repair' | 'cards'>('none');
   const [repairTargetPartner, setRepairTargetPartner] = useState<PartnerId>('partner_a');
   const [textSpeakerId, setTextSpeakerId] = useState<PartnerId>(
     partnerA.role === 'speaker' ? 'partner_a' : 'partner_b'
@@ -213,7 +223,7 @@ export default function TabletopSession({
             partnerAName,
             partnerBName,
             fallbackSpeakerId: payload.fallbackSpeakerId,
-            topic,
+            topic: activeTopic,
             text: payload.text,
             audio: payload.audio,
             voiceSamples: {
@@ -271,7 +281,7 @@ export default function TabletopSession({
         }
       }
     },
-    [partnerAName, partnerBName, partnerAVoiceSample, partnerBVoiceSample, topic]
+    [partnerAName, partnerBName, partnerAVoiceSample, partnerBVoiceSample, activeTopic]
   );
 
   const recordNextChunk = useCallback(() => {
@@ -461,7 +471,7 @@ export default function TabletopSession({
       id: `session_${Date.now()}`,
       startedAt,
       endedAt: Date.now(),
-      topic,
+      topic: activeTopic,
       partnerAName: partnerA.name,
       partnerBName: partnerB.name,
       turns,
@@ -521,9 +531,19 @@ export default function TabletopSession({
 
       <button
         type="button"
+        onClick={() => setDrawerOpen('cards')}
+        aria-label="Open Gottman card deck"
+        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-white/10 px-2.5 text-xs font-medium text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:px-3"
+      >
+        <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span className="hidden sm:inline">Cards</span>
+      </button>
+
+      <button
+        type="button"
         onClick={() => setDrawerOpen('text')}
         aria-label="Check spoken text or practice"
-        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-white/10 px-3 text-xs font-medium text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg bg-white/10 px-2.5 text-xs font-medium text-white transition-colors hover:bg-white/20 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:px-3"
       >
         <MessageSquareText className="h-4 w-4 shrink-0" aria-hidden="true" />
         <span className="hidden sm:inline">Check text</span>
@@ -533,10 +553,10 @@ export default function TabletopSession({
         type="button"
         onClick={handleEnd}
         aria-label="End conversation"
-        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/25 px-3 text-xs font-medium text-white/90 transition-colors hover:bg-white/15 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-white/25 px-2.5 text-xs font-medium text-white/90 transition-colors hover:bg-white/15 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:px-3"
       >
         <Square className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span>End</span>
+        <span className="hidden min-[400px]:inline">End</span>
       </button>
     </div>
   );
@@ -547,7 +567,14 @@ export default function TabletopSession({
       <span aria-hidden="true" className="hidden text-white/30 sm:inline">
         ·
       </span>
-      <span className="hidden truncate sm:inline">{topic}</span>
+      <button
+        type="button"
+        onClick={() => setDrawerOpen('cards')}
+        title={activeCard ? activeCard.prompt : activeTopic}
+        className="hidden truncate text-left transition-colors hover:text-white sm:inline"
+      >
+        {activeTopic}
+      </button>
       {micActive && (
         <div aria-label="Microphone level" className="flex h-3 w-12 items-end gap-0.5 overflow-hidden">
           {[0.35, 0.7, 1, 0.65].map((mult, idx) => (
@@ -830,6 +857,92 @@ export default function TabletopSession({
                 </div>
               ))}
             </div>
+          </div>
+        </div>
+      )}
+
+      {drawerOpen === 'cards' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Gottman conversation card deck"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDrawerOpen('none');
+          }}
+          className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4"
+        >
+          <div className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-t-2xl bg-[#f4f5f2] p-5 text-[#171b18] shadow-2xl sm:rounded-2xl sm:p-6">
+            <div className="mb-4 flex items-start justify-between gap-4 border-b border-[#171b18]/10 pb-3.5">
+              <div>
+                <h2 className="font-serif text-2xl font-medium">Card Deck</h2>
+                <p className="mt-0.5 text-xs text-[#535c55]">
+                  Pull a conversation starter anytime or set it as your active session topic.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen('none')}
+                aria-label="Close card deck"
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#535c55] hover:bg-[#ebede8] hover:text-[#171b18]"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <CardDeckExperience
+              mode="drawer"
+              initialCardId={activeCard?.id ?? null}
+              defaultMirror={isAcross}
+              primaryActionLabel="Use as topic"
+              onSelectCard={(card) => {
+                setActiveCard(card);
+                setActiveTopic(buildCardTopicLabel(card));
+                setDrawerOpen('none');
+              }}
+            />
+          </div>
+        </div>
+      )}
+
+      {drawerOpen === 'cards' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Gottman conversation card deck"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDrawerOpen('none');
+          }}
+          className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4"
+        >
+          <div className="max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-t-2xl bg-[#f4f5f2] p-5 text-[#171b18] shadow-2xl sm:rounded-2xl sm:p-6">
+            <div className="mb-4 flex items-start justify-between gap-4 border-b border-[#171b18]/10 pb-3.5">
+              <div>
+                <h2 className="font-serif text-2xl font-medium">Card Deck</h2>
+                <p className="mt-0.5 text-xs text-[#535c55]">
+                  Pull a conversation starter anytime or set it as your active session topic.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen('none')}
+                aria-label="Close card deck"
+                className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#535c55] hover:bg-[#ebede8] hover:text-[#171b18]"
+              >
+                <X className="h-5 w-5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <CardDeckExperience
+              mode="drawer"
+              initialCardId={activeCard?.id ?? null}
+              defaultMirror={isAcross}
+              primaryActionLabel="Use as topic"
+              onSelectCard={(card) => {
+                setActiveCard(card);
+                setActiveTopic(buildCardTopicLabel(card));
+                setDrawerOpen('none');
+              }}
+            />
           </div>
         </div>
       )}

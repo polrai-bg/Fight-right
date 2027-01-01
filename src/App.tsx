@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  buildCardTopicLabel,
+  type ConversationCard,
+} from './lib/card-deck';
+import {
   isSessionSummary,
   type OrientationMode,
   type PartnerId,
@@ -8,12 +12,13 @@ import {
   type SessionSummary,
   type VoiceSample,
 } from './lib/gottman';
+import CardDeckExperience from './components/CardDeckExperience';
 import FightRightGuide from './components/FightRightGuide';
 import SessionSummaryView from './components/SessionSummaryView';
 import SetupView from './components/SetupView';
 import TabletopSession from './components/TabletopSession';
 
-type AppView = 'setup' | 'session' | 'guide' | 'history';
+type AppView = 'setup' | 'cards' | 'session' | 'guide' | 'history';
 
 const STORAGE_KEY = 'attune_sessions_v1';
 
@@ -23,6 +28,7 @@ export default function App() {
   const [partnerBName, setPartnerBName] = useState('Leo');
   const [startingSpeaker, setStartingSpeaker] = useState<PartnerId>('partner_a');
   const [topic, setTopic] = useState('Sharing household load');
+  const [selectedCard, setSelectedCard] = useState<ConversationCard | null>(null);
   const [orientation, setOrientation] = useState<OrientationMode>('across');
   const [voiceSampleA, setVoiceSampleA] = useState<VoiceSample | null>(null);
   const [voiceSampleB, setVoiceSampleB] = useState<VoiceSample | null>(null);
@@ -68,6 +74,20 @@ export default function App() {
     setView('session');
   };
 
+  const handleStartWithCard = (card: ConversationCard) => {
+    setSelectedCard(card);
+    setTopic(buildCardTopicLabel(card));
+    setLatestSummary(null);
+    setView('session');
+  };
+
+  const handleStartWithCard = (card: ConversationCard) => {
+    setSelectedCard(card);
+    setTopic(buildCardTopicLabel(card));
+    setLatestSummary(null);
+    setView('session');
+  };
+
   const handleEndSession = (summary: SessionSummary) => {
     setLatestSummary(summary);
     updateHistory((prev) => [summary, ...prev].slice(0, 50));
@@ -107,6 +127,7 @@ export default function App() {
         partnerA={partnerAProfile}
         partnerB={partnerBProfile}
         topic={topic.trim() || 'Open check-in'}
+        initialCard={selectedCard}
         orientation={orientation}
         onChangeOrientation={setOrientation}
         onEndSession={handleEndSession}
@@ -126,7 +147,7 @@ export default function App() {
             Attune
           </button>
 
-          <nav aria-label="Primary navigation" className="flex items-center gap-6 text-sm font-medium">
+          <nav aria-label="Primary navigation" className="flex items-center gap-5 text-sm font-medium sm:gap-6">
             <button
               type="button"
               onClick={() => setView('setup')}
@@ -137,6 +158,17 @@ export default function App() {
               }`}
             >
               Setup
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('cards')}
+              className={`whitespace-nowrap shrink-0 transition-colors ${
+                view === 'cards'
+                  ? 'text-[#171b18] underline decoration-[#1c5e44] underline-offset-8'
+                  : 'text-[#535c55] hover:text-[#171b18]'
+              }`}
+            >
+              Card Deck
             </button>
             <button
               type="button"
@@ -198,6 +230,22 @@ export default function App() {
                 else setVoiceSampleB(sample);
               }}
               onStart={handleStartSession}
+            />
+          )}
+
+          {view === 'cards' && (
+            <CardDeckExperience
+              mode="standalone"
+              initialCardId={selectedCard?.id ?? null}
+              onSelectCard={handleStartWithCard}
+            />
+          )}
+
+          {view === 'cards' && (
+            <CardDeckExperience
+              mode="standalone"
+              initialCardId={selectedCard?.id ?? null}
+              onSelectCard={handleStartWithCard}
             />
           )}
 
