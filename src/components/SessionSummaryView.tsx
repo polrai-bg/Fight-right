@@ -166,12 +166,14 @@ export default function SessionSummaryView({
         ) : (
           <div className="divide-y divide-[#171b18]/10 rounded-xl bg-white px-6 shadow-sm shadow-[#171b18]/[0.03]">
             {history.map((session) => {
-              const total = session.totalTurns || 1;
-              const avgGreen = Math.round(
-                ((session.partnerAZoneCounts.green + session.partnerBZoneCounts.green) /
-                  (total * 2)) *
-                  100
-              );
+              const hasTurns = session.totalTurns > 0;
+              const avgGreen = hasTurns
+                ? Math.round(
+                    ((session.partnerAZoneCounts.green + session.partnerBZoneCounts.green) /
+                      (session.totalTurns * 2)) *
+                      100
+                  )
+                : 0;
               return (
                 <div
                   key={session.id}
@@ -189,7 +191,9 @@ export default function SessionSummaryView({
 
                   <div className="flex items-center gap-5">
                     <div className="flex items-center gap-3 font-mono text-xs tabular-nums text-[#3d453f]">
-                      <span className="text-[#1c5e44]">{avgGreen}% steady</span>
+                      <span className={hasTurns ? 'text-[#1c5e44]' : 'text-[#535c55]'}>
+                        {hasTurns ? `${avgGreen}% steady` : 'No check-ins'}
+                      </span>
                       <span aria-hidden="true" className="text-[#171b18]/25">
                         ·
                       </span>

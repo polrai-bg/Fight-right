@@ -53,7 +53,9 @@ export default function BreakOverlay({
           {formatDuration(remainingSec)}
         </p>
         <p className="mt-1 text-xs text-white/70">
-          Reconnect together around {returnTimeLabel}
+          {remainingSec > 0
+            ? `Reconnect together around ${returnTimeLabel}`
+            : 'Break complete · Reconnect when ready'}
         </p>
       </div>
 
@@ -89,7 +91,9 @@ export default function BreakOverlay({
           <span aria-hidden="true" className="text-white/35">
             ·
           </span>
-          <span>Return around {returnTimeLabel}</span>
+          <span>
+            {remainingSec > 0 ? `Return around ${returnTimeLabel}` : 'Break complete'}
+          </span>
         </div>
 
         <button

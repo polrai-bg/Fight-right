@@ -258,6 +258,10 @@ export const ZONE_META: Record<HealthZone, { label: string; shortLabel: string; 
   },
 };
 
+const REPAIR_THRESHOLD = 0.62;
+const DREAM_THRESHOLD = 0.62;
+const INTERRUPT_THRESHOLD = 0.62;
+
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
   return Math.max(0, Math.min(1, value));
@@ -283,7 +287,7 @@ export function computeSpeakerZone(raw: RawDecisionsOutput): HealthZone {
   if (
     raw.speakerHorseman !== 'none' &&
     raw.speakerHorsemanConfidence >= 0.55 &&
-    !raw.speakerRepairAttempt
+    raw.speakerRepairAttempt < REPAIR_THRESHOLD
   ) {
     return 'yellow';
   }
@@ -384,22 +388,25 @@ export function buildEvaluationTurn(params: {
       ? raw.speakerHorseman
       : 'none';
 
+  const repairDetected = raw.speakerRepairAttempt >= REPAIR_THRESHOLD;
+  const dreamDetected = raw.mentionsCoreDream >= DREAM_THRESHOLD;
+
   const speakerSnapshot: PartnerSnapshot = {
     zone: speakerZone,
     healthIndex: Math.round(clamp01(raw.speakerHealth / 4) * 100),
     headline:
-      speakerZone === 'green' && raw.speakerRepairAttempt >= 0.65
+      speakerZone === 'green' && repairDetected
         ? 'Repair attempt heard'
         : speakerCopy.headline,
     cue:
-      speakerZone === 'green' && raw.speakerRepairAttempt >= 0.65
+      speakerZone === 'green' && repairDetected
         ? 'Thank you for turning down the heat and reaching toward connection.'
         : speakerCopy.cue,
     horseman: activeHorseman,
     horsemanAntidote:
       activeHorseman !== 'none' ? HORSEMAN_ANTIDOTES[activeHorseman].antidote : undefined,
-    repairDetected: raw.speakerRepairAttempt >= 0.62,
-    dreamDetected: raw.mentionsCoreDream >= 0.62,
+    repairDetected,
+    dreamDetected,
     checks: [
       {
         id: 'on_topic',
@@ -432,7 +439,7 @@ export function buildEvaluationTurn(params: {
         : listenerCopy.cue,
     horseman: 'none',
     repairDetected: false,
-    dreamDetected: raw.mentionsCoreDream >= 0.62,
+    dreamDetected,
     checks: [
       {
         id: 'validating',
@@ -466,9 +473,9 @@ export function buildEvaluationTurn(params: {
     overallZone,
     floodingRisk: raw.floodingRisk,
     suggestBreak,
-    mentionsCoreDream: raw.mentionsCoreDream >= 0.62,
-    isInterrupting: raw.isInterrupting >= 0.62,
-    speakerRepairAttempt: raw.speakerRepairAttempt >= 0.62,
+    mentionsCoreDream: dreamDetected,
+    isInterrupting: raw.isInterrupting >= INTERRUPT_THRESHOLD,
+    speakerRepairAttempt: repairDetected,
     speakerHorseman: activeHorseman,
     partnerSnapshots: {
       [activeSpeakerId]: speakerSnapshot,
@@ -566,4 +573,40 @@ export function formatDuration(totalSeconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function isZoneCounts(value: unknown): value is Record<HealthZone, number> {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  return (
+    typeof v.green === 'number' &&
+    typeof v.yellow === 'number' &&
+    typeof v.red === 'number'
+  );
+}
+
+export function isSessionSummary(value: unknown): value is SessionSummary {
+  if (!value || typeof value !== 'object') return false;
+  const v = value as Record<string, unknown>;
+  const horsemen = v.horsemenCounts as Record<string, unknown> | undefined;
+  return (
+    typeof v.id === 'string' &&
+    typeof v.startedAt === 'number' &&
+    typeof v.endedAt === 'number' &&
+    typeof v.durationSec === 'number' &&
+    typeof v.topic === 'string' &&
+    typeof v.partnerAName === 'string' &&
+    typeof v.partnerBName === 'string' &&
+    typeof v.totalTurns === 'number' &&
+    typeof v.repairsOffered === 'number' &&
+    typeof v.dreamsSpotted === 'number' &&
+    typeof v.breaksTaken === 'number' &&
+    isZoneCounts(v.partnerAZoneCounts) &&
+    isZoneCounts(v.partnerBZoneCounts) &&
+    Boolean(horsemen && typeof horsemen === 'object') &&
+    typeof horsemen?.criticism === 'number' &&
+    typeof horsemen?.contempt === 'number' &&
+    typeof horsemen?.defensiveness === 'number' &&
+    typeof horsemen?.stonewalling === 'number'
+  );
 }

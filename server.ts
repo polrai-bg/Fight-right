@@ -23,6 +23,7 @@ const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
+const MAX_VOICE_SAMPLE_BYTES = 2 * 1024 * 1024;
 const MAX_TEXT_LENGTH = 4000;
 
 const ALLOWED_AUDIO_MIME_TYPES = new Set([
@@ -47,10 +48,15 @@ function normalizeMimeType(rawMime: string): string {
   return 'audio/webm';
 }
 
+let cachedClient: { apiKey: string; client: GoogleGenAI } | null = null;
+
 function getDecisionsClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
-  return new GoogleGenAI({
+  if (cachedClient && cachedClient.apiKey === apiKey) {
+    return cachedClient.client;
+  }
+  const client = new GoogleGenAI({
     apiKey,
     apiVersion: 'v1beta',
     httpOptions: {
@@ -59,6 +65,8 @@ function getDecisionsClient(): GoogleGenAI | null {
       },
     },
   });
+  cachedClient = { apiKey, client };
+  return client;
 }
 
 const HORSEMAN_VALUES: readonly Horseman[] = [
@@ -175,6 +183,27 @@ interface EvaluateRequestBody {
 
 const app = express();
 app.use(express.json({ limit: '16mb' }));
+app.use(
+  (
+    err: unknown,
+    _req: express.Request,
+    res: express.Response,
+    next: express.NextFunction
+  ) => {
+    if (err && typeof err === 'object' && 'type' in err) {
+      const errType = (err as { type?: unknown }).type;
+      if (errType === 'entity.too.large') {
+        res.status(413).json({ error: 'Request payload is too large.' });
+        return;
+      }
+      if (errType === 'entity.parse.failed') {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+    }
+    next(err);
+  }
+);
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -227,16 +256,31 @@ app.post('/api/evaluate', async (req, res) => {
     ? normalizeMimeType(body.voiceSamples.partner_b.mimeType)
     : 'audio/webm';
 
+  if (sampleA.length > MAX_VOICE_SAMPLE_BYTES || sampleB.length > MAX_VOICE_SAMPLE_BYTES) {
+    res.status(400).json({
+      error: 'Voice calibration sample is too large. Please re-record a 3-second clip.',
+    });
+    return;
+  }
+
   const hasVoiceSamples = Boolean(audioData && sampleA && sampleB);
 
   const fallbackSpeakerName = fallbackSpeakerId === 'partner_a' ? partnerAName : partnerBName;
   const fallbackListenerName = fallbackSpeakerId === 'partner_a' ? partnerBName : partnerAName;
 
   const contextLines = Array.isArray(body.recentContext)
-    ? body.recentContext.slice(-4).map((c) => {
-        const snippet = c.excerpt ? ` "${String(c.excerpt).slice(0, 120)}"` : '';
-        return `- ${c.speakerName} (${c.zone}, ${c.headline})${snippet}`;
-      })
+    ? body.recentContext
+        .filter((c): c is NonNullable<EvaluateRequestBody['recentContext']>[number] =>
+          Boolean(c && typeof c === 'object')
+        )
+        .slice(-4)
+        .map((c) => {
+          const speaker = String(c.speakerName || 'Partner').slice(0, 40);
+          const zoneLabel = String(c.zone || 'green').slice(0, 16);
+          const headline = String(c.headline || '').slice(0, 80);
+          const snippet = c.excerpt ? ` "${String(c.excerpt).slice(0, 120)}"` : '';
+          return `- ${speaker} (${zoneLabel}, ${headline})${snippet}`;
+        })
     : [];
 
   const inputBlocks: InputBlock[] = [
@@ -558,9 +602,12 @@ app.post('/api/evaluate', async (req, res) => {
       typeof (err as { status: unknown }).status === 'number'
         ? (err as { status: number }).status
         : 502;
+    const resolvedStatus = status >= 400 && status < 600 ? status : 502;
     const message =
-      err instanceof Error ? err.message : 'Unable to evaluate conversation segment right now.';
-    res.status(status >= 400 && status < 600 ? status : 502).json({ error: message });
+      resolvedStatus < 500 && err instanceof Error
+        ? err.message
+        : 'Unable to evaluate conversation segment right now.';
+    res.status(resolvedStatus).json({ error: message });
   }
 });
 
@@ -582,6 +629,11 @@ async function startServer() {
           return;
         }
         res.sendFile(path.join(distDir, 'index.html'));
+      });
+    } else {
+      console.warn('Production dist/ directory not found. Run `npm run build` first.');
+      app.use('/api', (_req, res) => {
+        res.status(404).json({ error: 'Not found' });
       });
     }
   }

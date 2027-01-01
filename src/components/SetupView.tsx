@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, CheckCircle2, Mic } from 'lucide-react';
+import heroImage from '../assets/images/tabletop_couple_calm.jpg';
 import { recordShortClip } from '../lib/audio';
 import { SUGGESTED_TOPICS } from '../lib/fight-right-guide';
 import type { OrientationMode, PartnerId, VoiceSample } from '../lib/gottman';
@@ -39,21 +40,40 @@ export default function SetupView({
 }: SetupViewProps) {
   const [recordingFor, setRecordingFor] = useState<PartnerId | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const handleCalibrate = async (partner: PartnerId) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setVoiceError(null);
     setRecordingFor(partner);
     try {
-      const sample = await recordShortClip(3000);
-      onSetVoiceSample(partner, sample);
+      const sample = await recordShortClip(3000, controller.signal);
+      if (!controller.signal.aborted) {
+        onSetVoiceSample(partner, sample);
+      }
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return;
+      }
       setVoiceError(
         err instanceof Error
           ? err.message
           : 'Could not capture voice sample. You can still start without calibration.'
       );
     } finally {
-      setRecordingFor(null);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setRecordingFor(null);
+      }
     }
   };
 
@@ -102,7 +122,12 @@ export default function SetupView({
                   disabled={recordingFor !== null}
                   className="inline-flex min-h-[38px] items-center gap-1.5 text-xs font-medium text-[#1c5e44] hover:underline disabled:opacity-50"
                 >
-                  {voiceSampleA ? (
+                  {recordingFor === 'partner_a' ? (
+                    <>
+                      <Mic className="h-3.5 w-3.5 shrink-0 animate-pulse" aria-hidden="true" />
+                      <span>Recording 3s sample…</span>
+                    </>
+                  ) : voiceSampleA ? (
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>Voice matched · Re-record</span>
@@ -110,11 +135,7 @@ export default function SetupView({
                   ) : (
                     <>
                       <Mic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>
-                        {recordingFor === 'partner_a'
-                          ? 'Recording 3s sample…'
-                          : 'Match voice (optional, 3s)'}
-                      </span>
+                      <span>Match voice (optional, 3s)</span>
                     </>
                   )}
                 </button>
@@ -142,7 +163,12 @@ export default function SetupView({
                   disabled={recordingFor !== null}
                   className="inline-flex min-h-[38px] items-center gap-1.5 text-xs font-medium text-[#1c5e44] hover:underline disabled:opacity-50"
                 >
-                  {voiceSampleB ? (
+                  {recordingFor === 'partner_b' ? (
+                    <>
+                      <Mic className="h-3.5 w-3.5 shrink-0 animate-pulse" aria-hidden="true" />
+                      <span>Recording 3s sample…</span>
+                    </>
+                  ) : voiceSampleB ? (
                     <>
                       <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                       <span>Voice matched · Re-record</span>
@@ -150,11 +176,7 @@ export default function SetupView({
                   ) : (
                     <>
                       <Mic className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>
-                        {recordingFor === 'partner_b'
-                          ? 'Recording 3s sample…'
-                          : 'Match voice (optional, 3s)'}
-                      </span>
+                      <span>Match voice (optional, 3s)</span>
                     </>
                   )}
                 </button>
@@ -267,9 +289,8 @@ export default function SetupView({
         <div className="flex flex-col justify-between gap-5">
           <div className="relative aspect-[4/3] w-full overflow-hidden rounded-2xl bg-[#dfe3dc] lg:aspect-auto lg:min-h-[340px] lg:flex-1">
             <img
-              src="/src/assets/images/tabletop_couple_calm_1798771926540.jpg"
+              src={heroImage}
               alt="Two matte sage ceramic mugs resting peacefully opposite each other across a linen and limestone table in morning light"
-              referrerPolicy="no-referrer"
               className="h-full w-full object-cover object-center"
             />
           </div>

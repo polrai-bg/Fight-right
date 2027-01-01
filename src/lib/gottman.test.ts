@@ -5,10 +5,11 @@ import {
   computeListenerZone,
   computeSpeakerZone,
   formatDuration,
+  isSessionSummary,
   resolveEffectiveSpeaker,
   summarizeSession,
   type RawDecisionsOutput,
-} from './gottman';
+} from './gottman.ts';
 
 function baseRaw(overrides: Partial<RawDecisionsOutput> = {}): RawDecisionsOutput {
   return {
@@ -40,17 +41,33 @@ test('computeSpeakerZone returns green for gentle, on-topic, respectful speech',
   assert.equal(computeSpeakerZone(baseRaw()), 'green');
 });
 
-test('computeSpeakerZone escalates to yellow on criticism without repair', () => {
+test('computeSpeakerZone escalates to yellow on criticism without repair even when other metrics are high', () => {
   assert.equal(
     computeSpeakerZone(
       baseRaw({
-        speakerHealth: 2.0,
-        speakerGentleStartup: 0.25,
+        speakerHealth: 3.1,
+        speakerGentleStartup: 0.7,
         speakerHorseman: 'criticism',
         speakerHorsemanConfidence: 0.78,
+        speakerRepairAttempt: 0.1,
       })
     ),
     'yellow'
+  );
+});
+
+test('computeSpeakerZone stays green when repair offsets mild non-contempt horseman and metrics are healthy', () => {
+  assert.equal(
+    computeSpeakerZone(
+      baseRaw({
+        speakerHealth: 3.1,
+        speakerGentleStartup: 0.7,
+        speakerHorseman: 'defensiveness',
+        speakerHorsemanConfidence: 0.65,
+        speakerRepairAttempt: 0.8,
+      })
+    ),
+    'green'
   );
 });
 
@@ -167,4 +184,20 @@ test('formatDuration pads minutes and seconds cleanly', () => {
   assert.equal(formatDuration(0), '00:00');
   assert.equal(formatDuration(125), '02:05');
   assert.equal(formatDuration(1200), '20:00');
+});
+
+test('isSessionSummary validates persisted session shape', () => {
+  const valid = summarizeSession({
+    id: 's1',
+    startedAt: 0,
+    endedAt: 60000,
+    topic: 'Check-in',
+    partnerAName: 'Maya',
+    partnerBName: 'Leo',
+    turns: [],
+    breaksTaken: 0,
+  });
+  assert.equal(isSessionSummary(valid), true);
+  assert.equal(isSessionSummary(null), false);
+  assert.equal(isSessionSummary({ id: 'broken' }), false);
 });

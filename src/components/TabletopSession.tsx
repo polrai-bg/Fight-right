@@ -36,6 +36,7 @@ interface TabletopSessionProps {
 
 const CHUNK_DURATION_MS = 5500;
 const MIN_VOICE_RMS = 0.014;
+const METER_UPDATE_INTERVAL_MS = 80;
 const BREAK_SECONDS = 20 * 60;
 
 export default function TabletopSession({
@@ -75,13 +76,18 @@ export default function TabletopSession({
 
   const micActiveRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const meterFrameRef = useRef<number | null>(null);
+  const lastMeterUpdateRef = useRef(0);
   const peakRmsRef = useRef(0);
   const loopTimerRef = useRef<number | null>(null);
   const activeSpeakerRef = useRef<PartnerId>(activeSpeakerId);
   const turnsRef = useRef<EvaluationTurn[]>(turns);
+  const evalSeqRef = useRef(0);
+  const inFlightCountRef = useRef(0);
+  const abortControllersRef = useRef<Set<AbortController>>(new Set());
 
   useEffect(() => {
     activeSpeakerRef.current = activeSpeakerId;
@@ -113,6 +119,24 @@ export default function TabletopSession({
     return () => window.clearInterval(id);
   }, [breakActive]);
 
+  useEffect(() => {
+    if (drawerOpen === 'none') return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDrawerOpen('none');
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [drawerOpen]);
+
+  const abortInFlightEvaluations = useCallback(() => {
+    abortControllersRef.current.forEach((controller) => controller.abort());
+    abortControllersRef.current.clear();
+    inFlightCountRef.current = 0;
+    setIsEvaluating(false);
+  }, []);
+
   const stopMic = useCallback(() => {
     micActiveRef.current = false;
     setMicActive(false);
@@ -120,6 +144,17 @@ export default function TabletopSession({
     if (loopTimerRef.current !== null) {
       window.clearTimeout(loopTimerRef.current);
       loopTimerRef.current = null;
+    }
+    if (recorderRef.current) {
+      const rec = recorderRef.current;
+      recorderRef.current = null;
+      if (rec.state === 'recording') {
+        try {
+          rec.stop();
+        } catch {
+          // Ignore stop errors if stream already ended
+        }
+      }
     }
     if (meterFrameRef.current !== null) {
       window.cancelAnimationFrame(meterFrameRef.current);
@@ -137,8 +172,16 @@ export default function TabletopSession({
   }, []);
 
   useEffect(() => {
-    return () => stopMic();
-  }, [stopMic]);
+    return () => {
+      stopMic();
+      abortInFlightEvaluations();
+    };
+  }, [stopMic, abortInFlightEvaluations]);
+
+  const partnerAName = partnerA.name;
+  const partnerBName = partnerB.name;
+  const partnerAVoiceSample = partnerA.voiceSample ?? null;
+  const partnerBVoiceSample = partnerB.voiceSample ?? null;
 
   const evaluatePayload = useCallback(
     async (payload: {
@@ -146,11 +189,16 @@ export default function TabletopSession({
       text?: string;
       audio?: { data: string; mimeType: string };
     }) => {
+      const requestSeq = ++evalSeqRef.current;
+      const controller = new AbortController();
+      abortControllersRef.current.add(controller);
+      inFlightCountRef.current += 1;
       setIsEvaluating(true);
       setApiError(null);
+
       try {
         const recentContext = turnsRef.current.slice(-4).map((t) => ({
-          speakerName: t.activeSpeakerId === 'partner_a' ? partnerA.name : partnerB.name,
+          speakerName: t.activeSpeakerId === 'partner_a' ? partnerAName : partnerBName,
           role: 'speaker' as const,
           zone: t.overallZone,
           headline: t.partnerSnapshots[t.activeSpeakerId].headline,
@@ -160,52 +208,70 @@ export default function TabletopSession({
         const res = await fetch('/api/evaluate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
-            partnerAName: partnerA.name,
-            partnerBName: partnerB.name,
+            partnerAName,
+            partnerBName,
             fallbackSpeakerId: payload.fallbackSpeakerId,
             topic,
             text: payload.text,
             audio: payload.audio,
             voiceSamples: {
-              partner_a: partnerA.voiceSample ?? null,
-              partner_b: partnerB.voiceSample ?? null,
+              partner_a: partnerAVoiceSample,
+              partner_b: partnerBVoiceSample,
             },
             recentContext,
           }),
         });
 
-        const json = await res.json();
-        if (!res.ok) {
+        const rawText = await res.text();
+        let json: { turn?: EvaluationTurn; error?: string } | null = null;
+        try {
+          json = rawText ? (JSON.parse(rawText) as { turn?: EvaluationTurn; error?: string }) : null;
+        } catch {
+          json = null;
+        }
+
+        if (!res.ok || !json?.turn) {
           throw new Error(json?.error || `Evaluation failed (${res.status}).`);
         }
 
-        const turn = json.turn as EvaluationTurn;
+        const turn = json.turn;
         setTurns((prev) => [...prev, turn]);
-        setSnapshots(turn.partnerSnapshots);
-        setActiveSpeakerId(turn.activeSpeakerId);
-        if (turn.excerpt) {
-          setLastExcerpts((prev) => ({
-            ...prev,
-            [turn.activeSpeakerId]: turn.excerpt,
-          }));
-        }
-        if (turn.suggestBreak) {
-          setSuggestBreakBanner(true);
-        } else if (turn.overallZone === 'green') {
-          setSuggestBreakBanner(false);
+
+        if (requestSeq === evalSeqRef.current) {
+          setSnapshots(turn.partnerSnapshots);
+          setActiveSpeakerId(turn.activeSpeakerId);
+          if (turn.excerpt) {
+            setLastExcerpts((prev) => ({
+              ...prev,
+              [turn.activeSpeakerId]: turn.excerpt,
+            }));
+          }
+          if (turn.suggestBreak) {
+            setSuggestBreakBanner(true);
+          } else if (turn.overallZone === 'green') {
+            setSuggestBreakBanner(false);
+          }
         }
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
         setApiError(
           err instanceof Error
             ? err.message
             : 'Unable to check this conversation moment right now.'
         );
       } finally {
-        setIsEvaluating(false);
+        abortControllersRef.current.delete(controller);
+        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+        if (inFlightCountRef.current === 0) {
+          setIsEvaluating(false);
+        }
       }
     },
-    [partnerA, partnerB, topic]
+    [partnerAName, partnerBName, partnerAVoiceSample, partnerBVoiceSample, topic]
   );
 
   const recordNextChunk = useCallback(() => {
@@ -226,6 +292,8 @@ export default function TabletopSession({
       return;
     }
 
+    recorderRef.current = recorder;
+
     recorder.ondataavailable = (event) => {
       if (event.data && event.data.size > 0) {
         chunks.push(event.data);
@@ -233,16 +301,25 @@ export default function TabletopSession({
     };
 
     recorder.onstop = async () => {
+      if (recorderRef.current === recorder) {
+        recorderRef.current = null;
+      }
+      if (!micActiveRef.current) {
+        return;
+      }
+
       if (chunks.length > 0 && peakRmsRef.current >= MIN_VOICE_RMS) {
         try {
           const finalMime = (preferredMime || 'audio/webm').split(';')[0];
           const blob = new Blob(chunks, { type: finalMime });
           if (blob.size > 1200) {
             const data = await blobToBase64(blob);
-            void evaluatePayload({
-              fallbackSpeakerId: activeSpeakerRef.current,
-              audio: { data, mimeType: finalMime },
-            });
+            if (micActiveRef.current) {
+              void evaluatePayload({
+                fallbackSpeakerId: activeSpeakerRef.current,
+                audio: { data, mimeType: finalMime },
+              });
+            }
           }
         } catch {
           setApiError('Could not encode audio segment.');
@@ -283,7 +360,8 @@ export default function TabletopSession({
       analyserRef.current = analyser;
 
       const dataArr = new Uint8Array(analyser.fftSize);
-      const tickMeter = () => {
+      lastMeterUpdateRef.current = 0;
+      const tickMeter = (now: number) => {
         if (!micActiveRef.current || !analyserRef.current) return;
         analyserRef.current.getByteTimeDomainData(dataArr);
         let sumSq = 0;
@@ -295,7 +373,10 @@ export default function TabletopSession({
         if (rms > peakRmsRef.current) {
           peakRmsRef.current = rms;
         }
-        setMicLevel(Math.min(1, rms * 5));
+        if (now - lastMeterUpdateRef.current >= METER_UPDATE_INTERVAL_MS) {
+          lastMeterUpdateRef.current = now;
+          setMicLevel(Math.min(1, rms * 5));
+        }
         meterFrameRef.current = window.requestAnimationFrame(tickMeter);
       };
 
@@ -317,12 +398,23 @@ export default function TabletopSession({
     }
   };
 
+  const selectSpeaker = (nextSpeaker: PartnerId) => {
+    setActiveSpeakerId(nextSpeaker);
+    if (turnsRef.current.length === 0) {
+      setSnapshots({
+        partner_a: createInitialSnapshot(nextSpeaker === 'partner_a' ? 'speaker' : 'listener'),
+        partner_b: createInitialSnapshot(nextSpeaker === 'partner_b' ? 'speaker' : 'listener'),
+      });
+    }
+  };
+
   const handleSwapRoles = () => {
-    setActiveSpeakerId((prev) => (prev === 'partner_a' ? 'partner_b' : 'partner_a'));
+    selectSpeaker(activeSpeakerId === 'partner_a' ? 'partner_b' : 'partner_a');
   };
 
   const handleTriggerBreak = () => {
     stopMic();
+    abortInFlightEvaluations();
     const target = new Date(Date.now() + BREAK_SECONDS * 1000);
     setReturnTimeLabel(
       target.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
@@ -364,6 +456,7 @@ export default function TabletopSession({
 
   const handleEnd = () => {
     stopMic();
+    abortInFlightEvaluations();
     const summary = summarizeSession({
       id: `session_${Date.now()}`,
       startedAt,
@@ -491,7 +584,7 @@ export default function TabletopSession({
             hasVoiceSample={hasVoiceSamples}
             lastExcerpt={lastExcerpts.partner_a}
             showExcerpt={Boolean(lastExcerpts.partner_a)}
-            onClaimSpeaker={() => setActiveSpeakerId('partner_a')}
+            onClaimSpeaker={() => selectSpeaker('partner_a')}
             onOpenRepair={() => {
               setRepairTargetPartner('partner_a');
               setDrawerOpen('repair');
@@ -523,7 +616,7 @@ export default function TabletopSession({
             hasVoiceSample={hasVoiceSamples}
             lastExcerpt={lastExcerpts.partner_b}
             showExcerpt={Boolean(lastExcerpts.partner_b)}
-            onClaimSpeaker={() => setActiveSpeakerId('partner_b')}
+            onClaimSpeaker={() => selectSpeaker('partner_b')}
             onOpenRepair={() => {
               setRepairTargetPartner('partner_b');
               setDrawerOpen('repair');
@@ -589,6 +682,9 @@ export default function TabletopSession({
           role="dialog"
           aria-modal="true"
           aria-label="Check spoken text or practice scenarios"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDrawerOpen('none');
+          }}
           className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 backdrop-blur-sm sm:items-center sm:p-4"
         >
           <div className="w-full max-w-xl rounded-t-2xl bg-[#f4f5f2] p-6 text-[#171b18] shadow-2xl sm:rounded-2xl">
@@ -668,8 +764,9 @@ export default function TabletopSession({
                   <button
                     key={sc.id}
                     type="button"
+                    disabled={isEvaluating}
                     onClick={() => void handleRunScenario(sc.speaker, sc.text)}
-                    className="flex flex-col items-start rounded-xl bg-white p-3 text-left transition-colors hover:bg-[#ebede8]"
+                    className="flex flex-col items-start rounded-xl bg-white p-3 text-left transition-colors hover:bg-[#ebede8] disabled:opacity-50"
                   >
                     <span className="text-xs font-semibold text-[#171b18]">{sc.label}</span>
                     <span className="mt-1 line-clamp-2 text-xs text-[#535c55]">“{sc.text}”</span>
@@ -686,6 +783,9 @@ export default function TabletopSession({
           role="dialog"
           aria-modal="true"
           aria-label="Offer a repair attempt"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDrawerOpen('none');
+          }}
           className="fixed inset-0 z-40 flex items-end justify-center bg-black/55 backdrop-blur-sm sm:items-center sm:p-4"
         >
           <div className="max-h-[82vh] w-full max-w-xl overflow-y-auto rounded-t-2xl bg-[#f4f5f2] p-6 text-[#171b18] shadow-2xl sm:rounded-2xl">
@@ -719,8 +819,9 @@ export default function TabletopSession({
                       <button
                         key={phrase}
                         type="button"
+                        disabled={isEvaluating}
                         onClick={() => void handleSendRepairPhrase(phrase)}
-                        className="min-h-[44px] rounded-xl bg-white px-4 py-3 text-left text-sm text-[#171b18] transition-colors hover:bg-[#1c5e44] hover:text-white"
+                        className="min-h-[44px] rounded-xl bg-white px-4 py-3 text-left text-sm text-[#171b18] transition-colors hover:bg-[#1c5e44] hover:text-white disabled:opacity-50"
                       >
                         “{phrase}”
                       </button>

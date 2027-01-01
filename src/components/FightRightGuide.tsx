@@ -57,9 +57,11 @@ export default function FightRightGuide({ onStartConversation }: FightRightGuide
         ).map((item) => (
           <button
             key={item.id}
+            id={`guide-tab-${item.id}`}
             role="tab"
             type="button"
             aria-selected={tab === item.id}
+            aria-controls={`guide-panel-${item.id}`}
             onClick={() => setTab(item.id)}
             className={`min-h-[40px] rounded-md px-4 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
               tab === item.id
@@ -72,7 +74,12 @@ export default function FightRightGuide({ onStartConversation }: FightRightGuide
         ))}
       </div>
 
-      <div className="mt-8">
+      <div
+        id={`guide-panel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`guide-tab-${tab}`}
+        className="mt-8"
+      >
         {tab === 'rules' && (
           <div className="space-y-10">
             <div className="grid gap-8 md:grid-cols-2">

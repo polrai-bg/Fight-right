@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import type {
-  OrientationMode,
-  PartnerId,
-  SessionSummary,
-  VoiceSample,
+import {
+  isSessionSummary,
+  type OrientationMode,
+  type PartnerId,
+  type PartnerProfile,
+  type SessionSummary,
+  type VoiceSample,
 } from './lib/gottman';
 import FightRightGuide from './components/FightRightGuide';
 import SessionSummaryView from './components/SessionSummaryView';
@@ -31,9 +33,9 @@ export default function App() {
     try {
       const saved = window.localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved);
+        const parsed: unknown = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          setHistory(parsed);
+          setHistory(parsed.filter(isSessionSummary));
         }
       }
     } catch {
@@ -46,14 +48,20 @@ export default function App() {
     }
   }, []);
 
-  const persistHistory = (next: SessionSummary[]) => {
-    setHistory(next);
-    try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Ignore quota errors
-    }
-  };
+  const updateHistory = useCallback(
+    (updater: (prev: SessionSummary[]) => SessionSummary[]) => {
+      setHistory((prev) => {
+        const next = updater(prev);
+        try {
+          window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // Ignore quota errors
+        }
+        return next;
+      });
+    },
+    []
+  );
 
   const handleStartSession = () => {
     setLatestSummary(null);
@@ -62,32 +70,42 @@ export default function App() {
 
   const handleEndSession = (summary: SessionSummary) => {
     setLatestSummary(summary);
-    persistHistory([summary, ...history].slice(0, 50));
+    updateHistory((prev) => [summary, ...prev].slice(0, 50));
     setView('history');
   };
 
   const handleDeleteSession = (id: string) => {
-    persistHistory(history.filter((s) => s.id !== id));
+    updateHistory((prev) => prev.filter((s) => s.id !== id));
     if (latestSummary?.id === id) {
       setLatestSummary(null);
     }
   };
 
+  const partnerAProfile = useMemo<PartnerProfile>(
+    () => ({
+      id: 'partner_a',
+      name: partnerAName.trim() || 'Partner A',
+      role: startingSpeaker === 'partner_a' ? 'speaker' : 'listener',
+      voiceSample: voiceSampleA,
+    }),
+    [partnerAName, startingSpeaker, voiceSampleA]
+  );
+
+  const partnerBProfile = useMemo<PartnerProfile>(
+    () => ({
+      id: 'partner_b',
+      name: partnerBName.trim() || 'Partner B',
+      role: startingSpeaker === 'partner_b' ? 'speaker' : 'listener',
+      voiceSample: voiceSampleB,
+    }),
+    [partnerBName, startingSpeaker, voiceSampleB]
+  );
+
   if (view === 'session') {
     return (
       <TabletopSession
-        partnerA={{
-          id: 'partner_a',
-          name: partnerAName.trim() || 'Partner A',
-          role: startingSpeaker === 'partner_a' ? 'speaker' : 'listener',
-          voiceSample: voiceSampleA,
-        }}
-        partnerB={{
-          id: 'partner_b',
-          name: partnerBName.trim() || 'Partner B',
-          role: startingSpeaker === 'partner_b' ? 'speaker' : 'listener',
-          voiceSample: voiceSampleB,
-        }}
+        partnerA={partnerAProfile}
+        partnerB={partnerBProfile}
         topic={topic.trim() || 'Open check-in'}
         orientation={orientation}
         onChangeOrientation={setOrientation}
